@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Select from 'react-select';
 import CreatableSelect from 'react-select/creatable';
@@ -98,32 +98,70 @@ const tableSelectStyles = {
 const CreateInvoice = ({ business, updateBusiness, showToast }) => {
   const location = useLocation();
   const navigate = useNavigate();
+  const draftStorageKey = `voucherly_invoice_draft_${business.id}`;
+  const skipDraftSaveRef = useRef(false);
 
-  // Robust prefill merging
+  const createEmptyInvoice = () => ({
+    customer: {},
+    items: [],
+    paid: false,
+    transportMode: '',
+    vehicleNo: '',
+    placeOfSupply: '',
+    freightCharges: 0,
+    notes: '',
+    isOriginal: true,
+    number: `${business.settings.invoicePrefix || 'INV'}-${business.lastInvoiceNumber + 1}`,
+    date: new Date().toISOString(),
+    id: crypto.randomUUID()
+  });
+
+  // Robust prefill merging with per-business draft restoration
   const getInitialState = () => {
-    let base = {
-      customer: {},
-      items: [],
-      paid: false,
-      transportMode: '',
-      vehicleNo: '',
-      placeOfSupply: '',
-      freightCharges: 0,
-      isOriginal: true,
-      number: `${business.settings.invoicePrefix || 'INV'}-${business.lastInvoiceNumber + 1}`,
-      date: new Date().toISOString(),
-      id: crypto.randomUUID()
-    };
+    const base = createEmptyInvoice();
 
     if (location.state?.invoice) {
-      base = { ...base, ...location.state.invoice };
-    } else if (location.state?.customer) {
-      base.customer = location.state.customer;
+      return { ...base, ...location.state.invoice };
     }
+    if (location.state?.customer) {
+      return { ...base, customer: location.state.customer };
+    }
+
+    try {
+      const savedDraft = localStorage.getItem(draftStorageKey);
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        if (parsed && typeof parsed === 'object') {
+          return { ...base, ...parsed };
+        }
+      }
+    } catch {
+      // Ignore corrupted draft data and start fresh
+    }
+
     return base;
   };
 
-  const [invoice, setInvoice] = useState(getInitialState());
+  const [invoice, setInvoice] = useState(getInitialState);
+
+  // Persist in-progress invoice across module switches and reloads
+  useEffect(() => {
+    if (skipDraftSaveRef.current) {
+      skipDraftSaveRef.current = false;
+      return;
+    }
+    try {
+      localStorage.setItem(draftStorageKey, JSON.stringify(invoice));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [invoice, draftStorageKey]);
+
+  const handleClearDraft = () => {
+    localStorage.removeItem(draftStorageKey);
+    setInvoice(createEmptyInvoice());
+    showToast("Invoice draft cleared");
+  };
 
   // Revised GST & Discount calculations based on Gross Price
   const grossValue = useMemo(() => (invoice.items || []).reduce((sum, i) => {
@@ -248,6 +286,9 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
       customers: updatedCustomers
     });
 
+    skipDraftSaveRef.current = true;
+    localStorage.removeItem(draftStorageKey);
+
     showToast("Invoice saved successfully!");
     navigate(`/invoice/${invoice.id}/view`);
   };
@@ -306,15 +347,25 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
               : 'Create a new invoice for your customer'}
           </p>
         </div>
-        <button 
-          style={styles.saveButton}
-          onClick={handleSave}
-          onMouseEnter={(e) => e.target.style.transform = 'translateY(-2px)'}
-          onMouseLeave={(e) => e.target.style.transform = 'translateY(0)'}
-        >
-          <span style={styles.saveIcon}>💾</span>
-          Save Invoice
-        </button>
+        <div style={styles.headerActions}>
+          <button
+            type="button"
+            style={styles.clearButton}
+            onClick={handleClearDraft}
+            title="Clear current draft and start a fresh invoice"
+          >
+            ↺ Clear Draft
+          </button>
+          <button 
+            style={styles.saveButton}
+            onClick={handleSave}
+            onMouseEnter={(e) => e.target.style.transform = 'translateY(-2px)'}
+            onMouseLeave={(e) => e.target.style.transform = 'translateY(0)'}
+          >
+            <span style={styles.saveIcon}>💾</span>
+            Save Invoice
+          </button>
+        </div>
       </div>
 
       {/* Customer & Invoice Details Grid */}
@@ -543,6 +594,7 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
           <table style={styles.table}>
             <thead style={styles.tableHead}>
               <tr>
+                <th style={{...styles.tableHeader, width: '45px', textAlign: 'center'}}></th>
                 <th style={{...styles.tableHeader, width: '40px', textAlign: 'center'}}>#</th>
                 <th style={{...styles.tableHeader, minWidth: '280px'}}>Item Description</th>
                 <th style={{...styles.tableHeader, width: '100px'}}>HSN/SAC</th>
@@ -553,13 +605,22 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
                 <th style={{...styles.tableHeader, width: '80px'}}>Qty</th>
                 <th style={{...styles.tableHeader, width: '75px'}}>Unit</th>
                 <th style={{...styles.tableHeader, width: '115px', textAlign: 'right'}}>Total (₹)</th>
-                <th style={{...styles.tableHeader, width: '45px', textAlign: 'center'}}></th>
               </tr>
             </thead>
             <tbody>
               {/* Existing items entered in the invoice */}
               {invoice.items.map((item, index) => (
                 <tr key={item.id || index} className="table-row" style={styles.tableRow}>
+                  <td style={{...styles.tableCell, textAlign: 'center'}}>
+                    <button 
+                      className="remove-btn"
+                      style={styles.removeButton}
+                      onClick={() => handleRemoveItem(index)}
+                      title="Remove item"
+                    >
+                      ✕
+                    </button>
+                  </td>
                   <td style={{...styles.tableCell, textAlign: 'center', fontWeight: '700', color: '#64748b'}}>
                     {index + 1}
                   </td>
@@ -647,21 +708,14 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
                   <td style={{...styles.tableCell, textAlign: 'right', fontWeight: '700', color: '#0f172a'}}>
                     ₹{(parseFloat(item.price || 0) * (parseFloat(item.quantity) || 1) * (1 - (parseFloat(item.discountPercent || 0) / 100))).toFixed(2)}
                   </td>
-                  <td style={{...styles.tableCell, textAlign: 'center'}}>
-                    <button 
-                      className="remove-btn"
-                      style={styles.removeButton}
-                      onClick={() => handleRemoveItem(index)}
-                      title="Remove item"
-                    >
-                      ✕
-                    </button>
-                  </td>
                 </tr>
               ))}
 
               {/* ACTIVE IN-TABLE ENTRY ROW (Auto-advancing) */}
               <tr style={styles.activeEntryRow}>
+                <td style={{...styles.tableCell, textAlign: 'center'}}>
+                  <span style={{ fontSize: '16px', color: '#4f46e5', fontWeight: '700' }} title="Active line entry">↳</span>
+                </td>
                 <td style={{...styles.tableCell, textAlign: 'center', fontWeight: '700', color: '#4f46e5'}}>
                   {invoice.items.length + 1}
                 </td>
@@ -720,9 +774,6 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
                 <td style={{...styles.tableCell, textAlign: 'right', color: '#94a3b8', fontWeight: '600'}}>
                   ₹0.00
                 </td>
-                <td style={{...styles.tableCell, textAlign: 'center'}}>
-                  <span style={{ fontSize: '16px', color: '#4f46e5', fontWeight: '700' }} title="Active line entry">↳</span>
-                </td>
               </tr>
             </tbody>
           </table>
@@ -740,6 +791,8 @@ const CreateInvoice = ({ business, updateBusiness, showToast }) => {
                 style={styles.notesInput}
                 placeholder="Add any additional notes or payment terms..."
                 rows="4"
+                value={invoice.notes || ''}
+                onChange={e => setInvoice({ ...invoice, notes: e.target.value })}
               />
             </div>
           </div>
@@ -861,6 +914,28 @@ const styles = {
     fontSize: '14px',
     color: '#64748b',
     margin: 0,
+  },
+
+  headerActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    flexWrap: 'wrap',
+  },
+
+  clearButton: {
+    padding: '12px 18px',
+    borderRadius: '12px',
+    border: '1px solid #cbd5e1',
+    background: '#ffffff',
+    color: '#475569',
+    fontSize: '14px',
+    fontWeight: '600',
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    transition: 'all 0.2s ease',
   },
 
   saveButton: {
